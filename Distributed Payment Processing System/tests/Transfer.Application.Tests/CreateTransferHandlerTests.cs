@@ -24,9 +24,8 @@ public class CreateTransferHandlerTests
             100,
             "RUB");
 
-        var result = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(createTransferCommand,default);
+        var result = await CreateHandler(_transferRepository, createTransferCommand.SenderAccountId)
+            .Handle(createTransferCommand, default);
 
         var transfer = await _transferRepository.GetByIdAsync(result.Value);
 
@@ -54,9 +53,8 @@ public class CreateTransferHandlerTests
 
 
 
-        var id = await new CreateTransferHandler(
-            new TestRepository(),
-            TimeProvider.System).Handle(createTransferCommand, default);
+        var id = await CreateHandler(new TestRepository(), createTransferCommand.SenderAccountId)
+            .Handle(createTransferCommand, default);
 
         Assert.Equal(ErrorType.Validation, id.ErrorType);
     }
@@ -77,13 +75,11 @@ public class CreateTransferHandlerTests
 
 
 
-        var firstId = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(createTransferCommand, default);
+        var firstId = await CreateHandler(_transferRepository, createTransferCommand.SenderAccountId)
+            .Handle(createTransferCommand, default);
 
-        var secondId = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(createTransferCommand, default);
+        var secondId = await CreateHandler(_transferRepository, createTransferCommand.SenderAccountId)
+            .Handle(createTransferCommand, default);
         Assert.True(firstId.IsSuccess);
         Assert.True(secondId.IsSuccess);
 
@@ -112,13 +108,11 @@ public class CreateTransferHandlerTests
 
 
 
-        var firstResult = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(firstCreateTransferCommand, default);
+        var firstResult = await CreateHandler(_transferRepository, firstCreateTransferCommand.SenderAccountId)
+            .Handle(firstCreateTransferCommand, default);
 
-        var secondResult = await new CreateTransferHandler(
-             _transferRepository,
-             TimeProvider.System).Handle(secondCreateTransferCommand, default);
+        var secondResult = await CreateHandler(_transferRepository, secondCreateTransferCommand.SenderAccountId)
+            .Handle(secondCreateTransferCommand, default);
 
         Assert.True(firstResult.IsSuccess);
         Assert.False(secondResult.IsSuccess);
@@ -147,13 +141,11 @@ public class CreateTransferHandlerTests
 
 
 
-        var firstResult = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(firstCreateTransferCommand, default);
+        var firstResult = await CreateHandler(_transferRepository, firstCreateTransferCommand.SenderAccountId)
+            .Handle(firstCreateTransferCommand, default);
 
-        var secondResult = await new CreateTransferHandler(
-             _transferRepository,
-             TimeProvider.System).Handle(secondCreateTransferCommand, default);
+        var secondResult = await CreateHandler(_transferRepository, secondCreateTransferCommand.SenderAccountId)
+            .Handle(secondCreateTransferCommand, default);
 
         Assert.True(firstResult.IsSuccess);
         Assert.False(secondResult.IsSuccess);
@@ -181,13 +173,11 @@ public class CreateTransferHandlerTests
 
 
 
-        var firstResult = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(firstCreateTransferCommand, default);
+        var firstResult = await CreateHandler(_transferRepository, firstCreateTransferCommand.SenderAccountId)
+            .Handle(firstCreateTransferCommand, default);
 
-        var secondResult = await new CreateTransferHandler(
-             _transferRepository,
-             TimeProvider.System).Handle(secondCreateTransferCommand, default);
+        var secondResult = await CreateHandler(_transferRepository, secondCreateTransferCommand.SenderAccountId)
+            .Handle(secondCreateTransferCommand, default);
 
         Assert.True(firstResult.IsSuccess);
         Assert.False(secondResult.IsSuccess);
@@ -216,13 +206,11 @@ public class CreateTransferHandlerTests
 
 
 
-        var firstResult = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(firstCreateTransferCommand, default);
+        var firstResult = await CreateHandler(_transferRepository, firstCreateTransferCommand.SenderAccountId)
+            .Handle(firstCreateTransferCommand, default);
 
-        var secondResult = await new CreateTransferHandler(
-             _transferRepository,
-             TimeProvider.System).Handle(secondCreateTransferCommand, default);
+        var secondResult = await CreateHandler(_transferRepository, secondCreateTransferCommand.SenderAccountId)
+            .Handle(secondCreateTransferCommand, default);
 
         Assert.True(firstResult.IsSuccess);
         Assert.True(secondResult.IsSuccess);
@@ -244,9 +232,8 @@ public class CreateTransferHandlerTests
 
 
 
-        var result = await new CreateTransferHandler(
-            _transferRepository,
-            TimeProvider.System).Handle(createTransferCommand, default);
+        var result = await CreateHandler(_transferRepository, createTransferCommand.SenderAccountId)
+            .Handle(createTransferCommand, default);
 
         Assert.Equal(ErrorType.Validation, result.ErrorType);
         Assert.Equal(0, _transferRepository.CountCallCreateOrGet);
@@ -256,6 +243,16 @@ public class CreateTransferHandlerTests
 
 
 
+
+    private static CreateTransferHandler CreateHandler(ITransferRepository repository, Guid senderAccountId)
+    {
+        var currentUser = new TestCurrentUser();
+        return new CreateTransferHandler(
+            repository,
+            TimeProvider.System,
+            currentUser,
+            new TestAccountAccessService(currentUser.UserId, senderAccountId));
+    }
 
     public class TestRepository : ITransferRepository
     {
