@@ -42,6 +42,18 @@ public class MoneyTests
             new Money(100, currency));
     }
 
+    [Theory]
+    [InlineData("R1B")]
+    [InlineData("U D")]
+    [InlineData(" RU")]
+    [InlineData("RU ")]
+    [InlineData("РУБ")]
+    public void Constructor_WithNonLatinCurrencyCode_ThrowsDomainException(string currency)
+    {
+        Assert.Throws<DomainException>(() =>
+            new Money(100, currency));
+    }
+
     [Fact]
     public void Equals_WithSameAmountAndCurrency_ReturnsTrue()
     {
