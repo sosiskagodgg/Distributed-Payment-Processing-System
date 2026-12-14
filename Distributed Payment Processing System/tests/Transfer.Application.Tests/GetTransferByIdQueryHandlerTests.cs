@@ -12,8 +12,10 @@ public class GetTransferByIdQueryHandlerTests
 {
 
 
-    [Fact]
-    public async Task Handle_ExistingTransfer_ReturnsTransferDtoGetTransferByIdQueryHandlerTests()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Handle_ExistingTransfer_ReturnsTransferDto(bool ownsSenderAccount)
     {
         Guid transferId = Guid.NewGuid();
         TransferDto transferDto = new TransferDto(
@@ -30,7 +32,8 @@ public class GetTransferByIdQueryHandlerTests
 
         TestQueries testQueries = new TestQueries(transferDto);
 
-        GetTransferByIdQueryHandler handler = new(testQueries);
+        GetTransferByIdQueryHandler handler = CreateHandler(testQueries,
+            ownsSenderAccount ? transferDto.SenderAccountId : transferDto.RecipientAccountId);
 
         var result = await handler.Handle(
             new GetTransferByIdQuery(transferId), default);
@@ -51,7 +54,7 @@ public class GetTransferByIdQueryHandlerTests
 
         TestQueries testQueries = new TestQueries();
 
-        GetTransferByIdQueryHandler handler = new(testQueries);
+        GetTransferByIdQueryHandler handler = CreateHandler(testQueries);
 
         var result = await handler.Handle(
             new GetTransferByIdQuery(transferId), default);
@@ -82,14 +85,16 @@ public class GetTransferByIdQueryHandlerTests
 
         TestQueries testQueries = new TestQueries(transferDto);
 
-        GetTransferByIdQueryHandler handler = new(testQueries);
+        GetTransferByIdQueryHandler handler = CreateHandler(testQueries, transferDto.SenderAccountId);
 
-        CancellationToken cancellationToken = new();
+        using var cancellationSource = new CancellationTokenSource();
+        var cancellationToken = cancellationSource.Token;
 
 
         var result = await handler.Handle(
             new GetTransferByIdQuery(transferId), cancellationToken);
 
+        Assert.True(result.IsSuccess);
         Assert.Equal(cancellationToken, testQueries.LastCancellationToken);
         Assert.Equal(transferId, testQueries.LastRequestedId);
 
@@ -98,6 +103,15 @@ public class GetTransferByIdQueryHandlerTests
 
     }
 
+
+    private static GetTransferByIdQueryHandler CreateHandler(ITransferQueries queries, params Guid[] accountIds)
+    {
+        var currentUser = new TestCurrentUser();
+        return new GetTransferByIdQueryHandler(
+            queries,
+            currentUser,
+            new TestAccountAccessService(currentUser.UserId, accountIds));
+    }
 
     private class TestQueries : ITransferQueries
     {
