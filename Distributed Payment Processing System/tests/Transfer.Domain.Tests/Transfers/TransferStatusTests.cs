@@ -138,6 +138,25 @@ public class TransferStatusTests
             transfer.Fail(reason, CreatedAt.AddMinutes(2)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FailureTransition_WithPaddedReason_ValidatesStoredLength(bool reject)
+    {
+        var transfer = CreateTransfer();
+        transfer.StartProcessing(CreatedAt.AddMinutes(1));
+
+        var reason = new string('x', 500);
+        var occurredAt = CreatedAt.AddMinutes(2);
+        if (reject)
+            transfer.Reject($"  {reason}  ", occurredAt);
+        else
+            transfer.Fail($"  {reason}  ", occurredAt);
+
+        Assert.Equal(reject ? TransferStatus.Rejected : TransferStatus.Failed, transfer.Status);
+        Assert.Equal(reason, transfer.FailureReason);
+    }
+
     [Fact]
     public void Reject_WhenStatusIsProcessing_ChangesStatus()
     {

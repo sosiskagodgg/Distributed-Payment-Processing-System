@@ -100,6 +100,17 @@ public class TransferRestoreTests
                 failureReason: new string('x', 501)));
     }
 
+    [Theory]
+    [InlineData(TransferStatus.Failed)]
+    [InlineData(TransferStatus.Rejected)]
+    public void Restore_WithPaddedReason_ValidatesStoredLength(TransferStatus status)
+    {
+        var reason = new string('x', 500);
+        var transfer = Restore(status: status, failureReason: $"  {reason}  ");
+
+        Assert.Equal(reason, transfer.FailureReason);
+    }
+
     private static TransferAggregate Restore(
         TransferStatus status,
         DateTimeOffset? updatedAt = null,

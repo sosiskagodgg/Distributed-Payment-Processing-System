@@ -66,15 +66,11 @@ public sealed class Transfer : AggregateRoot<TransferId>
         bool requiresFailureReason =
             status is TransferStatus.Failed or TransferStatus.Rejected;
 
-        if (requiresFailureReason && string.IsNullOrWhiteSpace(failureReason))
-            throw new DomainException(
-                "Для ошибочного или отклонённого перевода должна быть указана причина.");
-
-        if (!requiresFailureReason && failureReason is not null)
+        if (requiresFailureReason)
+            failureReason = ValidateReason(failureReason);
+        else if (failureReason is not null)
             throw new DomainException(
                 "Причина ошибки допустима только для ошибочного или отклонённого перевода.");
-        if (failureReason is not null && failureReason.Length > 500)
-            throw new DomainException("Длина текста ошибки не мошет привышать 500 символов");
 
         SenderAccountId = senderAccountId;
         RecipientAccountId = recipientAccountId;
@@ -84,7 +80,7 @@ public sealed class Transfer : AggregateRoot<TransferId>
         CreatedAt = createdAt;
         UpdatedAt = updatedAt;
         Version = version;
-        FailureReason = failureReason?.Trim();
+        FailureReason = failureReason;
     }
 
     public static Transfer Create(
@@ -162,13 +158,6 @@ public sealed class Transfer : AggregateRoot<TransferId>
     {
         if (Status is not (TransferStatus.Processing or TransferStatus.FundsReserved))
             throw new DomainException("Завершить перевод с ошибкой можно только во время обработки или после резервирования средств.");
-        if(string.IsNullOrEmpty(reason))
-            throw new DomainException("Текст не может быть пустым");
-        if (reason.Length > 500)
-            throw new DomainException("Длина текста ошибки не мошет привышать 500 символов");
-
-
-
         SetStatus(TransferStatus.Failed, occurredAt, ValidateReason(reason));
     }
 
@@ -176,10 +165,6 @@ public sealed class Transfer : AggregateRoot<TransferId>
     {
         if (Status != TransferStatus.Processing)
             throw new DomainException("Отклонить можно только обрабатываемый перевод.");
-        if (string.IsNullOrEmpty(reason))
-            throw new DomainException("Текст не может быть пустым");
-        if (reason.Length > 500)
-            throw new DomainException("Длина текста ошибки не мошет привышать 500 символов");
         SetStatus(TransferStatus.Rejected, occurredAt, ValidateReason(reason));
     }
 
@@ -210,12 +195,16 @@ public sealed class Transfer : AggregateRoot<TransferId>
         FailureReason = failureReason;
     }
 
-    private static string ValidateReason(string reason)
+    private static string ValidateReason(string? reason)
     {
         if (string.IsNullOrWhiteSpace(reason))
             throw new DomainException("Причина ошибки или отклонения перевода не может быть пустой.");
 
-        return reason.Trim();
+        var normalizedReason = reason.Trim();
+        if (normalizedReason.Length > 500)
+            throw new DomainException("Причина ошибки или отклонения не может быть длиннее 500 символов.");
+
+        return normalizedReason;
     }
 }
 
