@@ -1,4 +1,5 @@
 ﻿using FluentValidation;
+using Transfer.Domain.Transfers;
 namespace Transfer.Application.Transfers.Commands.CreateTransfer;
 
 public class CreateTransferCommandValidator : AbstractValidator<CreateTransferCommand>
@@ -16,7 +17,11 @@ public class CreateTransferCommandValidator : AbstractValidator<CreateTransferCo
        
         RuleFor(x=>x.IdempotencyKey).NotEmpty().WithMessage("Ключ идемпотентности не может быть пустым.");
        
-        RuleFor(x => x.Amount).GreaterThan(0).WithMessage("Сумма перевода должна быть положительной.");
+        RuleFor(x => x.Amount)
+            .Cascade(CascadeMode.Stop)
+            .GreaterThan(0).WithMessage("Сумма перевода должна быть положительной.")
+            .Must(Money.IsSupportedAmount)
+            .WithMessage("Сумма перевода должна укладываться в 16 цифр до запятой и 2 после неё.");
         
         RuleFor(x => x.Currency)
             .Cascade(CascadeMode.Stop)

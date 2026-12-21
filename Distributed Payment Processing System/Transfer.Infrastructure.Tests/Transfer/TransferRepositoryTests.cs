@@ -30,7 +30,7 @@ public class TransferRepositoryTests : PostgresTestBase
     [Fact]
     public async Task CreateOrGetAsync_ExistingSenderAndKey_ReturnsExistingTransferAndCreatedFalse()
     {
-        var firstTransfer = GetTransfer();
+        var firstTransfer = GetTransfer(amount: new Money(9_999_999_999_999_999.9900m, "RUB"));
         await SeedAsync(firstTransfer);
         var secondTransfer = GetTransfer(
             senderAccountId: firstTransfer.SenderAccountId,
@@ -44,6 +44,8 @@ public class TransferRepositoryTests : PostgresTestBase
 
         Assert.False(result.WasCreated);
         AssertTransferEqual(firstTransfer, result.Transfer);
+        Assert.Equal(firstTransfer.Id, result.Transfer.Id);
+        Assert.Equal(9_999_999_999_999_999.99m, result.Transfer.Amount.Amount);
         Assert.Equal(EntityState.Detached, context.Entry(secondTransfer).State);
     }
 

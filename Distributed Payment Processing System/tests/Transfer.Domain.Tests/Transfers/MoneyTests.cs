@@ -23,6 +23,21 @@ public class MoneyTests
             new Money(amount, "RUB"));
     }
 
+    [Fact]
+    public void Constructor_WithStorageCompatibleAmount_PreservesExactValue()
+    {
+        Assert.Equal(0.01m, new Money(0.0100m, "RUB").Amount);
+        Assert.Equal(Money.MaximumAmount, new Money(Money.MaximumAmount, "RUB").Amount);
+    }
+
+    [Fact]
+    public void Constructor_WithExcessPrecisionOrRange_RejectsInsteadOfRounding()
+    {
+        Assert.Throws<DomainException>(() => new Money(1.001m, "RUB"));
+        Assert.Throws<DomainException>(() => new Money(9_999_999_999_999_999.991m, "RUB"));
+        Assert.Throws<DomainException>(() => new Money(10_000_000_000_000_000m, "RUB"));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

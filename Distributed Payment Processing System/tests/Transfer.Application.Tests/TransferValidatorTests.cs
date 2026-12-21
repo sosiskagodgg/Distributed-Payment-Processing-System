@@ -51,6 +51,23 @@ public class TransferValidatorTests
         Assert.Equal(nameof(CreateTransferCommand.Amount), Assert.Single(result.Errors).PropertyName);
     }
 
+    [Fact]
+    public void CreateTransfer_StorageCompatibleAmounts_HaveNoErrors()
+    {
+        foreach (var amount in new[] { 0.0100m, 9_999_999_999_999_999.99m })
+            Assert.True(_createValidator.Validate(CreateCommand() with { Amount = amount }).IsValid);
+    }
+
+    [Fact]
+    public void CreateTransfer_ExcessPrecisionOrRange_ReturnsErrorForAmount()
+    {
+        foreach (var amount in new[] { 0.001m, 10_000_000_000_000_000m })
+        {
+            var result = _createValidator.Validate(CreateCommand() with { Amount = amount });
+            Assert.Equal(nameof(CreateTransferCommand.Amount), Assert.Single(result.Errors).PropertyName);
+        }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("  ")]
