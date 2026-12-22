@@ -19,6 +19,37 @@ public sealed class WalletAccount
         Currency = NormalizeCurrency(currency);
     }
 
+    public static WalletAccount Restore(
+        Guid id, string currency, decimal balance, decimal reservedBalance,
+        IEnumerable<WalletOperation> operations)
+    {
+        var account = new WalletAccount(id, currency);
+        foreach (var operation in operations)
+        {
+            account.ValidatePayment(operation.OperationId, operation.Amount, currency);
+            if (!Enum.IsDefined(operation.Status) || !account._operations.TryAdd(operation.OperationId, operation))
+                throw new ArgumentException("Некорректная история операций счёта.", nameof(operations));
+        }
+
+        var expectedBalance = account._operations.Values.Sum(operation => operation.Status switch
+        {
+            WalletOperationStatus.Credited => operation.Amount,
+            WalletOperationStatus.Debited => -operation.Amount,
+            _ => 0m
+        });
+        var expectedReserve = account._operations.Values
+            .Where(operation => operation.Status == WalletOperationStatus.Reserved)
+            .Sum(operation => operation.Amount);
+
+        if (balance < 0 || balance > MaximumAmount || reservedBalance < 0 || reservedBalance > balance ||
+            balance != expectedBalance || reservedBalance != expectedReserve)
+            throw new ArgumentException("Остатки счёта не совпадают с историей операций.");
+
+        account.Balance = balance;
+        account.ReservedBalance = reservedBalance;
+        return account;
+    }
+
     public WalletOperation? FindOperation(Guid operationId) =>
         _operations.GetValueOrDefault(operationId);
 

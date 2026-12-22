@@ -116,6 +116,17 @@ public class WalletAccountTests
         Assert.Equal(limit, account.Balance);
     }
 
+    [Fact]
+    public void RestoreRejectsInconsistentBalanceAndDuplicateOperationIds()
+    {
+        var id = Guid.NewGuid();
+        var credit = new WalletOperation(Guid.NewGuid(), 100m, WalletOperationStatus.Credited);
+        var reserve = new WalletOperation(Guid.NewGuid(), 30m, WalletOperationStatus.Reserved);
+        Assert.Throws<ArgumentException>(() => WalletAccount.Restore(id, "RUB", 101m, 30m, [credit, reserve]));
+        Assert.Throws<ArgumentException>(() => WalletAccount.Restore(id, "RUB", 100m, 0m, [credit, reserve]));
+        Assert.Throws<ArgumentException>(() => WalletAccount.Restore(id, "RUB", 200m, 0m, [credit, credit]));
+    }
+
     private static WalletAccount FundedAccount(decimal amount)
     {
         var account = new WalletAccount(Guid.NewGuid(), "RUB");
