@@ -22,10 +22,16 @@ public sealed class PostgresWalletStore(NpgsqlDataSource dataSource)
         await using var command = dataSource.CreateCommand("""
             INSERT INTO wallet_accounts (id, currency, balance, reserved_balance)
             VALUES (@id, @currency, 0, 0)
+            ON CONFLICT (id) DO NOTHING
             """);
         command.Parameters.AddWithValue("id", account.Id);
         command.Parameters.AddWithValue("currency", account.Currency);
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            var existing = await GetBalanceAsync(account.Id, cancellationToken);
+            if (existing?.Currency != account.Currency)
+                throw new WalletOperationException("account_conflict", "Счёт уже существует с другой валютой.");
+        }
     }
 
     public async Task<WalletBalance?> GetBalanceAsync(Guid accountId, CancellationToken cancellationToken = default)
@@ -107,7 +113,14 @@ public sealed class PostgresWalletStore(NpgsqlDataSource dataSource)
                     Enum.Parse<WalletOperationStatus>(reader.GetString(2))));
         }
 
-        return WalletAccount.Restore(accountId, currency, balance, reservedBalance, operations);
+        try
+        {
+            return WalletAccount.Restore(accountId, currency, balance, reservedBalance, operations);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new InvalidDataException("Stored wallet account is inconsistent.", ex);
+        }
     }
 
     private static async Task SaveAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

@@ -81,7 +81,7 @@ public sealed class PostgresWalletStoreTests : IAsyncLifetime
                 await Store.ReserveAsync(accountId, Guid.NewGuid(), 80m, "RUB");
                 return true;
             }
-            catch (InvalidOperationException ex) when (ex.Message == "Недостаточно доступных средств.")
+            catch (WalletOperationException ex) when (ex.Code == "insufficient_funds")
             {
                 return false;
             }
@@ -108,7 +108,7 @@ public sealed class PostgresWalletStoreTests : IAsyncLifetime
         Assert.Equal(120m, (await Store.GetBalanceAsync(accountId))!.Balance);
         Assert.Equal(2, await CountOperationsAsync(accountId));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Store.CreditAsync(accountId, operationId, 21m, "RUB"));
+        await Assert.ThrowsAsync<WalletOperationException>(() => Store.CreditAsync(accountId, operationId, 21m, "RUB"));
         Assert.Equal(120m, (await Store.GetBalanceAsync(accountId))!.Balance);
     }
 
@@ -121,7 +121,7 @@ public sealed class PostgresWalletStoreTests : IAsyncLifetime
         var released = await Store.ReleaseAsync(accountId, operationId);
         Assert.Equal(released, await Store.ReserveAsync(accountId, operationId, 100m, "RUB"));
         Assert.Equal(released, await Store.ReleaseAsync(accountId, operationId));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Store.DebitAsync(accountId, operationId));
+        await Assert.ThrowsAsync<WalletOperationException>(() => Store.DebitAsync(accountId, operationId));
         Assert.Equal(100m, (await Store.GetBalanceAsync(accountId))!.AvailableBalance);
     }
 

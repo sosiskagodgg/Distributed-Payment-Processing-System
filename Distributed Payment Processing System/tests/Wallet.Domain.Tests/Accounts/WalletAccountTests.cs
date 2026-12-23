@@ -43,7 +43,7 @@ public class WalletAccountTests
         Assert.Equal(WalletOperationStatus.Released, release.Status);
         Assert.Equal(release, account.Release(id));
         Assert.Equal(release, account.Reserve(id, 100m, "RUB"));
-        Assert.Throws<InvalidOperationException>(() => account.Debit(id));
+        Assert.Throws<WalletOperationException>(() => account.Debit(id));
         Assert.Equal(100m, account.AvailableBalance);
         Assert.Equal(0m, account.ReservedBalance);
     }
@@ -56,12 +56,12 @@ public class WalletAccountTests
         var second = Guid.NewGuid();
 
         account.Reserve(first, 60m, "RUB");
-        Assert.Throws<InvalidOperationException>(() => account.Reserve(second, 41m, "RUB"));
+        Assert.Throws<WalletOperationException>(() => account.Reserve(second, 41m, "RUB"));
         Assert.Null(account.FindOperation(second));
         account.Reserve(second, 40m, "RUB");
         account.Debit(first);
 
-        Assert.Throws<InvalidOperationException>(() => account.Release(first));
+        Assert.Throws<WalletOperationException>(() => account.Release(first));
         Assert.Equal(40m, account.Balance);
         Assert.Equal(40m, account.ReservedBalance);
         Assert.Equal(0m, account.AvailableBalance);
@@ -76,10 +76,10 @@ public class WalletAccountTests
         account.Credit(credit, 100m, "RUB");
         account.Reserve(hold, 20m, "RUB");
 
-        Assert.Throws<InvalidOperationException>(() => account.Credit(credit, 101m, "RUB"));
-        Assert.Throws<InvalidOperationException>(() => account.Reserve(credit, 100m, "RUB"));
-        Assert.Throws<InvalidOperationException>(() => account.Credit(hold, 20m, "RUB"));
-        Assert.Throws<InvalidOperationException>(() => account.Reserve(hold, 21m, "RUB"));
+        Assert.Throws<WalletOperationException>(() => account.Credit(credit, 101m, "RUB"));
+        Assert.Throws<WalletOperationException>(() => account.Reserve(credit, 100m, "RUB"));
+        Assert.Throws<WalletOperationException>(() => account.Credit(hold, 20m, "RUB"));
+        Assert.Throws<WalletOperationException>(() => account.Reserve(hold, 21m, "RUB"));
         Assert.Equal(100m, account.Balance);
         Assert.Equal(20m, account.ReservedBalance);
     }
@@ -94,8 +94,8 @@ public class WalletAccountTests
 
         Assert.Throws<ArgumentException>(() => account.Credit(Guid.Empty, 1m, "RUB"));
         Assert.Throws<ArgumentException>(() => account.Reserve(id, 1m, "USD"));
-        Assert.Throws<InvalidOperationException>(() => account.Debit(id));
-        Assert.Throws<InvalidOperationException>(() => account.Release(id));
+        Assert.Throws<WalletOperationException>(() => account.Debit(id));
+        Assert.Throws<WalletOperationException>(() => account.Release(id));
         Assert.Null(account.FindOperation(id));
         Assert.Equal(100m, account.AvailableBalance);
     }
@@ -111,7 +111,7 @@ public class WalletAccountTests
 
         Assert.Null(account.FindOperation(id));
         account.Credit(Guid.NewGuid(), limit, "RUB");
-        Assert.Throws<InvalidOperationException>(() => account.Credit(id, 0.01m, "RUB"));
+        Assert.Throws<WalletOperationException>(() => account.Credit(id, 0.01m, "RUB"));
         Assert.Null(account.FindOperation(id));
         Assert.Equal(limit, account.Balance);
     }

@@ -66,7 +66,7 @@ public sealed class WalletAccount
         }
 
         if (amount > AvailableBalance)
-            throw new InvalidOperationException("Недостаточно доступных средств.");
+            throw new WalletOperationException("insufficient_funds", "Недостаточно доступных средств.");
 
         var operation = new WalletOperation(operationId, amount, WalletOperationStatus.Reserved);
         _operations.Add(operationId, operation);
@@ -93,7 +93,7 @@ public sealed class WalletAccount
 
         var balance = Balance + amount;
         if (balance > MaximumAmount)
-            throw new InvalidOperationException("Превышен допустимый баланс счёта.");
+            throw new WalletOperationException("balance_limit", "Превышен допустимый баланс счёта.");
 
         var operation = new WalletOperation(operationId, amount, WalletOperationStatus.Credited);
         _operations.Add(operationId, operation);
@@ -105,11 +105,11 @@ public sealed class WalletAccount
     {
         ValidateId(operationId, nameof(operationId));
         if (!_operations.TryGetValue(operationId, out var operation))
-            throw new InvalidOperationException("Резерв не найден.");
+            throw new WalletOperationException("reservation_not_found", "Резерв не найден.");
 
         if (operation.Status == status) return operation;
         if (operation.Status != WalletOperationStatus.Reserved)
-            throw new InvalidOperationException("Операция не является активным резервом.");
+            throw new WalletOperationException("invalid_operation_state", "Операция не является активным резервом.");
 
         var updated = operation with { Status = status };
         _operations[operationId] = updated;
@@ -144,6 +144,6 @@ public sealed class WalletAccount
         return currency.ToUpperInvariant();
     }
 
-    private static InvalidOperationException ConflictingOperation() =>
-        new("Этот идентификатор уже использован для операции с другими параметрами.");
+    private static WalletOperationException ConflictingOperation() =>
+        new("operation_conflict", "Этот идентификатор уже использован для операции с другими параметрами.");
 }
