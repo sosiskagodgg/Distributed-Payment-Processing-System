@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/tests/">
+    <Project Path="tests/Transfer.Wallet.Tests/Transfer.Wallet.Tests.csproj" />
     <Project Path="tests/Wallet.Domain.Tests/Wallet.Domain.Tests.csproj" />
     <Project Path="tests/Wallet.Infrastructure.Tests/Wallet.Infrastructure.Tests.csproj" />
     <Project Path="tests/Wallet.Api.Tests/Wallet.Api.Tests.csproj" />
