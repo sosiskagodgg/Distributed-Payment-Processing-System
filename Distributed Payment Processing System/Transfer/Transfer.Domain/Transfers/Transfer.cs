@@ -146,18 +146,26 @@ public sealed class Transfer : AggregateRoot<TransferId>
         SetStatus(TransferStatus.FundsReserved, occurredAt);
     }
 
-    public void Succeed(DateTimeOffset occurredAt)
+    public void MarkFundsDebited(DateTimeOffset occurredAt)
     {
         if (Status != TransferStatus.FundsReserved)
-            throw new DomainException("Завершить перевод можно только после резервирования средств.");
+            throw new DomainException("Списать средства можно только после резервирования.");
+
+        SetStatus(TransferStatus.FundsDebited, occurredAt);
+    }
+
+    public void Succeed(DateTimeOffset occurredAt)
+    {
+        if (Status != TransferStatus.FundsDebited)
+            throw new DomainException("Завершить перевод можно только после списания средств.");
 
         SetStatus(TransferStatus.Succeeded, occurredAt);
     }
 
     public void Fail(string reason, DateTimeOffset occurredAt)
     {
-        if (Status is not (TransferStatus.Processing or TransferStatus.FundsReserved))
-            throw new DomainException("Завершить перевод с ошибкой можно только во время обработки или после резервирования средств.");
+        if (Status != TransferStatus.Processing)
+            throw new DomainException("Нельзя завершить перевод с ошибкой после резервирования без компенсации.");
         SetStatus(TransferStatus.Failed, occurredAt, ValidateReason(reason));
     }
 
@@ -170,8 +178,8 @@ public sealed class Transfer : AggregateRoot<TransferId>
 
     public void Cancel(DateTimeOffset occurredAt)
     {
-        if (Status is not (TransferStatus.Created or TransferStatus.Processing))
-            throw new DomainException("Отменить перевод можно только до резервирования средств.");
+        if (Status != TransferStatus.Created)
+            throw new DomainException("Отменить перевод можно только до начала обработки.");
 
         SetStatus(TransferStatus.Cancelled, occurredAt);
     }

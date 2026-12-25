@@ -9,6 +9,7 @@ public enum TransferStatus
     Succeeded,
     Failed,
     Rejected,
-    Cancelled
+    Cancelled,
+    FundsDebited
 }
 

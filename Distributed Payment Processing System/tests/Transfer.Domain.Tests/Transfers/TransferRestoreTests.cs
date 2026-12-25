@@ -82,6 +82,7 @@ public class TransferRestoreTests
     [InlineData(TransferStatus.Created)]
     [InlineData(TransferStatus.Processing)]
     [InlineData(TransferStatus.FundsReserved)]
+    [InlineData(TransferStatus.FundsDebited)]
     [InlineData(TransferStatus.Succeeded)]
     [InlineData(TransferStatus.Cancelled)]
     public void Restore_NonFailureStatusWithReason_ThrowsDomainException(

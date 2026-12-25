@@ -6,6 +6,7 @@ using Transfer.Api.Authentication;
 using Transfer.Application.Common;
 using Transfer.Infrastructure.Authentication;
 using Transfer.Infrastructure.Wallet;
+using Transfer.Application.Transfers.Processing;
 
 
 
@@ -26,7 +27,11 @@ builder.Services.AddInfrastructure(connectionString);
 var walletBaseUrl = builder.Configuration["Wallet:BaseUrl"];
 var walletServiceKey = builder.Configuration["Wallet:ServiceKey"];
 if (walletBaseUrl is not null || walletServiceKey is not null)
+{
     builder.Services.AddWalletClient(walletBaseUrl, walletServiceKey);
+    builder.Services.AddScoped<TransferProcessor>();
+    builder.Services.AddHostedService<TransferProcessingWorker>();
+}
 
 builder.Services.AddJwtAuthentication(builder.Configuration);
 builder.Services.AddAuthorization();

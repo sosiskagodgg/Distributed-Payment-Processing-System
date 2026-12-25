@@ -56,10 +56,24 @@ public class TransferStatusTests
     }
 
     [Fact]
-    public void Succeed_WhenStatusIsFundsReserved_ChangesStatus()
+    public void MarkFundsDebited_RequiresReservedFunds()
+    {
+        var transfer = CreateTransfer();
+        Assert.Throws<DomainException>(() => transfer.MarkFundsDebited(CreatedAt));
+        transfer.StartProcessing(CreatedAt.AddMinutes(1));
+        transfer.MarkFundsReserved(CreatedAt.AddMinutes(2));
+        transfer.MarkFundsDebited(CreatedAt.AddMinutes(3));
+        Assert.Equal(TransferStatus.FundsDebited, transfer.Status);
+        Assert.Throws<DomainException>(() => transfer.Fail("Ошибка", CreatedAt.AddMinutes(4)));
+        Assert.Throws<DomainException>(() => transfer.Cancel(CreatedAt.AddMinutes(4)));
+    }
+
+    [Fact]
+    public void Succeed_WhenStatusIsFundsDebited_ChangesStatus()
     {
         var transfer = CreateFundsReservedTransfer();
-        var occurredAt = CreatedAt.AddMinutes(3);
+        transfer.MarkFundsDebited(CreatedAt.AddMinutes(3));
+        var occurredAt = CreatedAt.AddMinutes(4);
 
         transfer.Succeed(occurredAt);
 
@@ -69,13 +83,12 @@ public class TransferStatusTests
     }
 
     [Fact]
-    public void Succeed_WhenStatusIsNotFundsReserved_ThrowsDomainException()
+    public void Succeed_WhenStatusIsFundsReserved_ThrowsDomainException()
     {
-        var transfer = CreateTransfer();
-        transfer.StartProcessing(CreatedAt.AddMinutes(1));
+        var transfer = CreateFundsReservedTransfer();
 
         Assert.Throws<DomainException>(() =>
-            transfer.Succeed(CreatedAt.AddMinutes(2)));
+            transfer.Succeed(CreatedAt.AddMinutes(3)));
     }
 
     [Fact]
@@ -93,16 +106,13 @@ public class TransferStatusTests
     }
 
     [Fact]
-    public void Fail_WhenStatusIsFundsReserved_ChangesStatus()
+    public void Fail_WhenStatusIsFundsReserved_ThrowsDomainException()
     {
         var transfer = CreateFundsReservedTransfer();
         var occurredAt = CreatedAt.AddMinutes(3);
 
-        transfer.Fail("Ошибка зачисления", occurredAt);
-
-        Assert.Equal(TransferStatus.Failed, transfer.Status);
-        Assert.Equal(occurredAt, transfer.UpdatedAt);
-        Assert.Equal("Ошибка зачисления", transfer.FailureReason);
+        Assert.Throws<DomainException>(() => transfer.Fail("Ошибка зачисления", occurredAt));
+        Assert.Equal(TransferStatus.FundsReserved, transfer.Status);
     }
 
     [Fact]
@@ -218,17 +228,14 @@ public class TransferStatusTests
     }
 
     [Fact]
-    public void Cancel_WhenStatusIsProcessing_ChangesStatus()
+    public void Cancel_WhenStatusIsProcessing_ThrowsDomainException()
     {
         var transfer = CreateTransfer();
         transfer.StartProcessing(CreatedAt.AddMinutes(1));
         var occurredAt = CreatedAt.AddMinutes(2);
 
-        transfer.Cancel(occurredAt);
-
-        Assert.Equal(TransferStatus.Cancelled, transfer.Status);
-        Assert.Equal(occurredAt, transfer.UpdatedAt);
-        Assert.Null(transfer.FailureReason);
+        Assert.Throws<DomainException>(() => transfer.Cancel(occurredAt));
+        Assert.Equal(TransferStatus.Processing, transfer.Status);
     }
 
     [Fact]
