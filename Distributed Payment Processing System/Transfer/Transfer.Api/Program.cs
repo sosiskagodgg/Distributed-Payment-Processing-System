@@ -14,6 +14,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUser, CurrentUser>();
+builder.Services.AddSingleton<IAccountAccessService>(new ConfiguredAccountAccessService(builder.Configuration));
 
 var connectionString = builder.Configuration
     .GetConnectionString("TransferDatabase")
@@ -33,7 +34,7 @@ if (walletBaseUrl is not null || walletServiceKey is not null)
     builder.Services.AddHostedService<TransferProcessingWorker>();
 }
 
-builder.Services.AddJwtAuthentication(builder.Configuration);
+builder.Services.AddJwtAuthentication(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddAuthorization();
 
 
