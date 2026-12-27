@@ -22,7 +22,8 @@ internal sealed class TransferProcessingWorker(
                     var database = scope.ServiceProvider.GetRequiredService<TransferDbContext>();
                     pending = await database.Transfers.AsNoTracking()
                         .Where(t => t.Status == TransferStatus.Created || t.Status == TransferStatus.Processing
-                            || t.Status == TransferStatus.FundsReserved || t.Status == TransferStatus.FundsDebited)
+                            || t.Status == TransferStatus.FundsReserved || t.Status == TransferStatus.FundsDebited
+                            || t.Status == TransferStatus.CompensationPending)
                         .OrderBy(t => t.UpdatedAt).Select(t => t.Id).ToListAsync(stoppingToken);
                 }
 

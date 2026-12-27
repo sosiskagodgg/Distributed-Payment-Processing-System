@@ -55,6 +55,11 @@ public static class WalletEndpoints
             async (Guid accountId, Guid operationId, PostgresWalletStore store, CancellationToken ct) =>
                 Results.Ok(await store.ReleaseAsync(accountId, operationId, ct)));
 
+        accounts.MapPut("/{accountId:guid}/operations/{operationId:guid}/compensate",
+            async (Guid accountId, Guid operationId, CompensationRequest request, PostgresWalletStore store, CancellationToken ct) =>
+                Results.Ok(await store.CompensateAsync(accountId, request.RecipientAccountId, operationId,
+                    request.Amount, request.Currency, ct)));
+
         accounts.MapPut("/{accountId:guid}/operations/{operationId:guid}/credit",
             async (Guid accountId, Guid operationId, PaymentRequest request, PostgresWalletStore store, CancellationToken ct) =>
                 Results.Ok(await store.CreditAsync(accountId, operationId, request.Amount, request.Currency, ct)));
@@ -65,4 +70,5 @@ public static class WalletEndpoints
 
     public sealed record CreateAccountRequest(string Currency);
     public sealed record PaymentRequest(decimal Amount, string Currency);
+    public sealed record CompensationRequest(Guid RecipientAccountId, decimal Amount, string Currency);
 }

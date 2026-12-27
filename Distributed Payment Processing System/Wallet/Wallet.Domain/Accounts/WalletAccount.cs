@@ -80,6 +80,25 @@ public sealed class WalletAccount
     public WalletOperation Release(Guid operationId) =>
         FinishReservation(operationId, WalletOperationStatus.Released);
 
+    public WalletOperation RefundDebit(Guid operationId, decimal amount, string currency)
+    {
+        ValidatePayment(operationId, amount, currency);
+        if (!_operations.TryGetValue(operationId, out var operation) || operation.Amount != amount)
+            throw ConflictingOperation();
+
+        if (operation.Status == WalletOperationStatus.Refunded)
+            return operation;
+        if (operation.Status != WalletOperationStatus.Debited)
+            throw new WalletOperationException("invalid_operation_state", "Возврат возможен только после списания.");
+        if (Balance + amount > MaximumAmount)
+            throw new WalletOperationException("balance_limit", "Превышен допустимый баланс счёта.");
+
+        var refunded = operation with { Status = WalletOperationStatus.Refunded };
+        _operations[operationId] = refunded;
+        Balance += amount;
+        return refunded;
+    }
+
     public WalletOperation Credit(Guid operationId, decimal amount, string currency)
     {
         ValidatePayment(operationId, amount, currency);

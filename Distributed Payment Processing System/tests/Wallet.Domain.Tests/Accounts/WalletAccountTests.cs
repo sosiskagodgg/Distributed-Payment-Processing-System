@@ -127,6 +127,24 @@ public class WalletAccountTests
         Assert.Throws<ArgumentException>(() => WalletAccount.Restore(id, "RUB", 200m, 0m, [credit, credit]));
     }
 
+    [Fact]
+    public void RefundIsIdempotentAndCannotDebitAgain()
+    {
+        var account = FundedAccount(100m);
+        var id = Guid.NewGuid();
+        account.Reserve(id, 30m, "RUB");
+        Assert.Throws<WalletOperationException>(() => account.RefundDebit(id, 30m, "RUB"));
+        account.Debit(id);
+        Assert.Throws<WalletOperationException>(() => account.RefundDebit(id, 29m, "RUB"));
+        var result = account.RefundDebit(id, 30m, "RUB");
+        Assert.Equal(WalletOperationStatus.Refunded, result.Status);
+        Assert.Equal(result, account.RefundDebit(id, 30m, "RUB"));
+        Assert.Equal(result, account.Reserve(id, 30m, "RUB"));
+        Assert.Throws<WalletOperationException>(() => account.Debit(id));
+        Assert.Equal(100m, account.Balance);
+        Assert.Equal(0m, account.ReservedBalance);
+    }
+
     private static WalletAccount FundedAccount(decimal amount)
     {
         var account = new WalletAccount(Guid.NewGuid(), "RUB");

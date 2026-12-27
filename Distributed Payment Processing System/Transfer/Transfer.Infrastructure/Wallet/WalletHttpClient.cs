@@ -20,8 +20,12 @@ public sealed class WalletHttpClient(HttpClient client) : IWalletClient
     public Task<WalletOperationResult> CreditAsync(AccountId accountId, TransferId operationId, Money amount, CancellationToken cancellationToken = default) =>
         SendAsync(accountId, operationId, "credit", amount, cancellationToken);
 
+    public Task<WalletOperationResult> CompensateAsync(AccountId senderId, AccountId recipientId, TransferId operationId,
+        Money amount, CancellationToken cancellationToken = default) =>
+        SendAsync(senderId, operationId, "compensate", amount, cancellationToken, recipientId);
+
     private async Task<WalletOperationResult> SendAsync(AccountId accountId, TransferId operationId,
-        string action, Money? amount, CancellationToken cancellationToken)
+        string action, Money? amount, CancellationToken cancellationToken, AccountId? recipientId = null)
     {
         if (accountId.Value == Guid.Empty || operationId.Value == Guid.Empty)
             throw new ArgumentException("Wallet account and operation IDs must not be empty.");
@@ -29,7 +33,9 @@ public sealed class WalletHttpClient(HttpClient client) : IWalletClient
         using var request = new HttpRequestMessage(HttpMethod.Put,
             $"accounts/{accountId.Value:D}/operations/{operationId.Value:D}/{action}");
         if (amount is not null)
-            request.Content = JsonContent.Create(new { amount = amount.Amount, currency = amount.Currency });
+            request.Content = recipientId is { } recipient
+                ? JsonContent.Create(new { recipientAccountId = recipient.Value, amount = amount.Amount, currency = amount.Currency })
+                : JsonContent.Create(new { amount = amount.Amount, currency = amount.Currency });
 
         try
         {
@@ -79,16 +85,17 @@ public sealed class WalletHttpClient(HttpClient client) : IWalletClient
         HttpStatusCode.BadRequest => code == "invalid_request",
         HttpStatusCode.NotFound => code == "account_not_found",
         HttpStatusCode.Conflict => code is "insufficient_funds" or "balance_limit"
-            or "reservation_not_found" or "invalid_operation_state" or "operation_conflict",
+            or "reservation_not_found" or "invalid_operation_state" or "operation_conflict" or "credit_cancelled",
         _ => false
     };
 
     private static bool MatchesAction(string action, WalletOperationState status) => action switch
     {
-        "reserve" => status is WalletOperationState.Reserved or WalletOperationState.Debited or WalletOperationState.Released,
+        "reserve" => status is WalletOperationState.Reserved or WalletOperationState.Debited or WalletOperationState.Released or WalletOperationState.Refunded,
         "debit" => status == WalletOperationState.Debited,
         "release" => status == WalletOperationState.Released,
         "credit" => status == WalletOperationState.Credited,
+        "compensate" => status is WalletOperationState.Credited or WalletOperationState.Refunded,
         _ => false
     };
 

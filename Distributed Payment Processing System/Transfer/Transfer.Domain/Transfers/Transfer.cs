@@ -64,7 +64,7 @@ public sealed class Transfer : AggregateRoot<TransferId>
             throw new DomainException("Версия перевода не может быть отрицательной.");
 
         bool requiresFailureReason =
-            status is TransferStatus.Failed or TransferStatus.Rejected;
+            status is TransferStatus.Failed or TransferStatus.Rejected or TransferStatus.CompensationPending;
 
         if (requiresFailureReason)
             failureReason = ValidateReason(failureReason);
@@ -156,10 +156,24 @@ public sealed class Transfer : AggregateRoot<TransferId>
 
     public void Succeed(DateTimeOffset occurredAt)
     {
-        if (Status != TransferStatus.FundsDebited)
+        if (Status is not (TransferStatus.FundsDebited or TransferStatus.CompensationPending))
             throw new DomainException("Завершить перевод можно только после списания средств.");
 
         SetStatus(TransferStatus.Succeeded, occurredAt);
+    }
+
+    public void StartCompensation(string reason, DateTimeOffset occurredAt)
+    {
+        if (Status != TransferStatus.FundsDebited)
+            throw new DomainException("Компенсация возможна только после списания.");
+        SetStatus(TransferStatus.CompensationPending, occurredAt, ValidateReason(reason));
+    }
+
+    public void CompleteCompensation(DateTimeOffset occurredAt)
+    {
+        if (Status != TransferStatus.CompensationPending)
+            throw new DomainException("Компенсация не была начата.");
+        SetStatus(TransferStatus.Failed, occurredAt, FailureReason);
     }
 
     public void Fail(string reason, DateTimeOffset occurredAt)

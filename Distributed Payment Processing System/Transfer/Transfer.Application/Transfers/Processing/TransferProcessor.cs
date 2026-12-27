@@ -56,10 +56,31 @@ public sealed class TransferProcessor(
                 break;
 
             case TransferStatus.FundsDebited:
-                var credit = await wallet.CreditAsync(
+                try
+                {
+                    var credit = await wallet.CreditAsync(
+                        transfer.RecipientAccountId, id, transfer.Amount, cancellationToken);
+                    ValidateOperation(transfer, credit, WalletOperationState.Credited);
+                    transfer.Succeed(timeProvider.GetUtcNow());
+                }
+                catch (WalletRejectedException ex) when (ex.Code is "account_not_found" or "invalid_request"
+                    or "balance_limit" or "credit_cancelled")
+                {
+                    // Persist the compensation intent first. Transport errors are not rejections.
+                    transfer.StartCompensation(ex.Code, timeProvider.GetUtcNow());
+                }
+                break;
+
+            case TransferStatus.CompensationPending:
+                var outcome = await wallet.CompensateAsync(transfer.SenderAccountId,
                     transfer.RecipientAccountId, id, transfer.Amount, cancellationToken);
-                ValidateOperation(transfer, credit, WalletOperationState.Credited);
-                transfer.Succeed(timeProvider.GetUtcNow());
+                ValidateOperation(transfer, outcome);
+                if (outcome.Status == WalletOperationState.Refunded)
+                    transfer.CompleteCompensation(timeProvider.GetUtcNow());
+                else if (outcome.Status == WalletOperationState.Credited)
+                    transfer.Succeed(timeProvider.GetUtcNow());
+                else
+                    throw new WalletOutcomeUnknownException("Unexpected compensation state.");
                 break;
 
             default:

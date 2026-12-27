@@ -5,7 +5,8 @@ public enum WalletOperationStatus
     Reserved,
     Debited,
     Released,
-    Credited
+    Credited,
+    Refunded
 }
 
 public sealed record WalletOperation(Guid OperationId, decimal Amount, WalletOperationStatus Status);

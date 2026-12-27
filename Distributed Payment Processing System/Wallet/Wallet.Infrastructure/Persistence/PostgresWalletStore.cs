@@ -58,9 +58,115 @@ public sealed class PostgresWalletStore(NpgsqlDataSource dataSource)
         CancellationToken cancellationToken = default) =>
         ApplyAsync(accountId, operationId, account => account.Release(operationId), cancellationToken);
 
-    public Task<WalletOperation> CreditAsync(Guid accountId, Guid operationId, decimal amount, string currency,
-        CancellationToken cancellationToken = default) =>
-        ApplyAsync(accountId, operationId, account => account.Credit(operationId, amount, currency), cancellationToken);
+    public async Task<WalletOperation> CreditAsync(Guid accountId, Guid operationId, decimal amount, string currency,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await LockCreditAsync(connection, transaction, accountId, operationId, cancellationToken);
+
+        await using (var check = new NpgsqlCommand("""
+            SELECT 1 FROM wallet_cancelled_credits WHERE account_id = @id AND operation_id = @operation
+            """, connection, transaction))
+        {
+            check.Parameters.AddWithValue("id", accountId);
+            check.Parameters.AddWithValue("operation", operationId);
+            if (await check.ExecuteScalarAsync(cancellationToken) is not null)
+                throw new WalletOperationException("credit_cancelled", "Зачисление отменено компенсацией.");
+        }
+
+        var account = await LoadForUpdateAsync(connection, transaction, accountId, cancellationToken);
+        var previous = account.FindOperation(operationId);
+        var operation = account.Credit(operationId, amount, currency);
+        if (operation != previous)
+            await SaveAsync(connection, transaction, account, operation, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return operation;
+    }
+
+    // Both accounts belong to Wallet. In one local transaction either observe the
+    // committed recipient credit, or permanently fence that credit and refund the debit.
+    public async Task<WalletOperation> CompensateAsync(Guid senderId, Guid recipientId, Guid operationId,
+        decimal amount, string currency, CancellationToken cancellationToken = default)
+    {
+        if (senderId == Guid.Empty || recipientId == Guid.Empty || senderId == recipientId || operationId == Guid.Empty)
+            throw new ArgumentException("Некорректные идентификаторы компенсации.");
+
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await LockCreditAsync(connection, transaction, recipientId, operationId, cancellationToken);
+        var sender = await LoadForUpdateAsync(connection, transaction, senderId, cancellationToken);
+        var debit = sender.FindOperation(operationId);
+        if (debit is null || debit.Amount != amount || !string.Equals(sender.Currency, currency, StringComparison.OrdinalIgnoreCase)
+            || debit.Status is not (WalletOperationStatus.Debited or WalletOperationStatus.Refunded))
+            throw new WalletOperationException("operation_conflict", "Компенсация не соответствует списанию.");
+
+        // A refunded debit is bound to the initial compensation's exact recipient.
+        await using (var binding = new NpgsqlCommand("""
+            SELECT account_id FROM wallet_cancelled_credits
+            WHERE sender_account_id = @sender AND operation_id = @operation
+            """, connection, transaction))
+        {
+            binding.Parameters.AddWithValue("sender", senderId);
+            binding.Parameters.AddWithValue("operation", operationId);
+            var priorRecipient = await binding.ExecuteScalarAsync(cancellationToken);
+            if ((priorRecipient is Guid prior && prior != recipientId)
+                || (debit.Status == WalletOperationStatus.Refunded && priorRecipient is null))
+                throw new WalletOperationException("operation_conflict", "Компенсация уже привязана к другой операции.");
+        }
+
+        // All credit writers acquire the same transaction lock before their writes.
+        // The lock also protects a destination that does not exist yet.
+        await using (var check = new NpgsqlCommand("""
+            SELECT o.amount, o.status, a.currency FROM wallet_operations o
+            JOIN wallet_accounts a ON a.id = o.account_id
+            WHERE o.account_id = @id AND o.operation_id = @operation
+            """, connection, transaction))
+        {
+            check.Parameters.AddWithValue("id", recipientId);
+            check.Parameters.AddWithValue("operation", operationId);
+            await using var reader = await check.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                if (debit.Status != WalletOperationStatus.Debited || reader.GetDecimal(0) != amount
+                    || reader.GetString(1) != nameof(WalletOperationStatus.Credited)
+                    || !string.Equals(reader.GetString(2), currency, StringComparison.OrdinalIgnoreCase))
+                    throw new WalletOperationException("operation_conflict", "Обнаружена несовместимая операция получателя.");
+
+                // A credit may have won the race before compensation acquired the lock.
+                return new WalletOperation(operationId, amount, WalletOperationStatus.Credited);
+            }
+        }
+
+        var refund = sender.RefundDebit(operationId, amount, currency);
+        if (refund != debit)
+            await SaveAsync(connection, transaction, sender, refund, cancellationToken);
+
+        await using (var cancel = new NpgsqlCommand("""
+            INSERT INTO wallet_cancelled_credits (account_id, operation_id, sender_account_id)
+            VALUES (@id, @operation, @sender) ON CONFLICT (account_id, operation_id) DO NOTHING
+            """, connection, transaction))
+        {
+            cancel.Parameters.AddWithValue("id", recipientId);
+            cancel.Parameters.AddWithValue("operation", operationId);
+            cancel.Parameters.AddWithValue("sender", senderId);
+            if (await cancel.ExecuteNonQueryAsync(cancellationToken) == 0 && debit.Status != WalletOperationStatus.Refunded)
+                throw new WalletOperationException("operation_conflict", "Зачисление уже связано с другой компенсацией.");
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return refund;
+    }
+
+    private static async Task LockCreditAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid accountId, Guid operationId, CancellationToken cancellationToken)
+    {
+        // Hash collisions can only serialize unrelated credits; they cannot change the fenced key.
+        await using var command = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", connection, transaction);
+        command.Parameters.AddWithValue("key", $"wallet-credit:{accountId:D}:{operationId:D}");
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
 
     private async Task<WalletOperation> ApplyAsync(Guid accountId, Guid operationId,
         Func<WalletAccount, WalletOperation> apply, CancellationToken cancellationToken)

@@ -142,7 +142,7 @@ public sealed class WalletContractTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Processor_RejectsInsufficientFundsButKeepsFailedCreditPending()
+    public async Task Processor_RejectsInsufficientFundsAndCompensatesMissingRecipient()
     {
         using var setup = _factory.CreateClient();
         setup.DefaultRequestHeaders.Add("X-Wallet-Service-Key", _key);
@@ -167,16 +167,108 @@ public sealed class WalletContractTests : IAsyncLifetime
         await database.SeedAsync(pending);
         for (var i = 0; i < 3; i++)
             await database.AdvanceAsync(pending.Id, wallet);
-        var rejection = await Assert.ThrowsAsync<WalletRejectedException>(() => database.AdvanceAsync(pending.Id, wallet));
-        Assert.Equal("account_not_found", rejection.Code);
-        Assert.Equal(TransferStatus.FundsDebited, await database.GetStatusAsync(pending.Id));
+        await database.AdvanceAsync(pending.Id, wallet);
+        Assert.Equal(TransferStatus.CompensationPending, await database.GetStatusAsync(pending.Id));
         Assert.Equal(70m, await BalanceAsync(setup, sender));
 
+        using var transport = new HttpClient(new LoseOperationResponseOnce(_factory.Server.CreateHandler(), "compensate", false))
+        { BaseAddress = setup.BaseAddress };
+        transport.DefaultRequestHeaders.Add("X-Wallet-Service-Key", _key);
+        IWalletClient losingWallet = new WalletHttpClient(transport);
+        await Assert.ThrowsAsync<WalletOutcomeUnknownException>(() => database.AdvanceAsync(pending.Id, losingWallet));
+        Assert.Equal(TransferStatus.CompensationPending, await database.GetStatusAsync(pending.Id));
+        Assert.Equal(100m, await BalanceAsync(setup, sender));
+
         (await setup.PutAsJsonAsync($"/accounts/{receiver.Value}", new { currency = "RUB" })).EnsureSuccessStatusCode();
+        var blocked = await Assert.ThrowsAsync<WalletRejectedException>(() =>
+            wallet.CreditAsync(receiver, pending.Id, pending.Amount));
+        Assert.Equal("credit_cancelled", blocked.Code);
+
         await database.AdvanceAsync(pending.Id, wallet);
-        Assert.Equal(TransferStatus.Succeeded, await database.GetStatusAsync(pending.Id));
+        await database.AdvanceAsync(pending.Id, wallet);
+        Assert.Equal(TransferStatus.Failed, await database.GetStatusAsync(pending.Id));
+        Assert.Equal(100m, await BalanceAsync(setup, sender));
+        Assert.Equal(0m, await BalanceAsync(setup, receiver));
+    }
+
+    [Fact]
+    public async Task ProcessorCompletesSuccessfullyIfCreditWinsAfterRejection()
+    {
+        using var setup = _factory.CreateClient();
+        setup.DefaultRequestHeaders.Add("X-Wallet-Service-Key", _key);
+        var sender = new AccountId(Guid.NewGuid());
+        var receiver = new AccountId(Guid.NewGuid());
+        (await setup.PutAsJsonAsync($"/accounts/{sender.Value}", new { currency = "RUB" })).EnsureSuccessStatusCode();
+        IWalletClient wallet = new WalletHttpClient(setup);
+        await wallet.CreditAsync(sender, TransferId.New(), new Money(100m, "RUB"));
+        await using var database = await TransferTestDatabase.CreateAsync();
+        var id = TransferId.New();
+        var amount = new Money(30m, "RUB");
+        await database.SeedAsync(TransferAggregate.Create(id, sender, receiver,
+            new IdempotencyKey(Guid.NewGuid()), amount, DateTimeOffset.UtcNow));
+        for (var i = 0; i < 4; i++)
+            await database.AdvanceAsync(id, wallet);
+        Assert.Equal(TransferStatus.CompensationPending, await database.GetStatusAsync(id));
+
+        // Simulate a delayed worker that already observed FundsDebited.
+        (await setup.PutAsJsonAsync($"/accounts/{receiver.Value}", new { currency = "RUB" })).EnsureSuccessStatusCode();
+        await wallet.CreditAsync(receiver, id, amount);
+        await database.AdvanceAsync(id, wallet);
+        Assert.Equal(TransferStatus.Succeeded, await database.GetStatusAsync(id));
         Assert.Equal(70m, await BalanceAsync(setup, sender));
         Assert.Equal(30m, await BalanceAsync(setup, receiver));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompensationAndLateCreditAreMutuallyExclusive(bool creditFirst)
+    {
+        using var setup = _factory.CreateClient();
+        setup.DefaultRequestHeaders.Add("X-Wallet-Service-Key", _key);
+        var sender = new AccountId(Guid.NewGuid());
+        var receiver = new AccountId(Guid.NewGuid());
+        foreach (var account in new[] { sender, receiver })
+            (await setup.PutAsJsonAsync($"/accounts/{account.Value}", new { currency = "RUB" })).EnsureSuccessStatusCode();
+
+        IWalletClient wallet = new WalletHttpClient(setup);
+        var id = TransferId.New();
+        var amount = new Money(30m, "RUB");
+        await wallet.CreditAsync(sender, TransferId.New(), new Money(100m, "RUB"));
+        await wallet.ReserveAsync(sender, id, amount);
+        await wallet.DebitAsync(sender, id);
+
+        if (creditFirst)
+            await wallet.CreditAsync(receiver, id, amount);
+
+        async Task<WalletOperationState?> CreditAgain()
+        {
+            try { return (await wallet.CreditAsync(receiver, id, amount)).Status; }
+            catch (WalletRejectedException ex) when (ex.Code == "credit_cancelled") { return null; }
+        }
+
+        var settlement = wallet.CompensateAsync(sender, receiver, id, amount);
+        var lateCredit = CreditAgain();
+        var outcome = await settlement;
+        var credited = await lateCredit;
+        Assert.Equal(outcome, await wallet.CompensateAsync(sender, receiver, id, amount));
+        if (outcome.Status == WalletOperationState.Credited)
+        {
+            Assert.Equal(WalletOperationState.Credited, credited);
+            Assert.Equal(70m, await BalanceAsync(setup, sender));
+            Assert.Equal(30m, await BalanceAsync(setup, receiver));
+        }
+        else
+        {
+            Assert.False(creditFirst);
+            Assert.Equal(WalletOperationState.Refunded, outcome.Status);
+            Assert.Null(credited);
+            Assert.Equal(100m, await BalanceAsync(setup, sender));
+            Assert.Equal(0m, await BalanceAsync(setup, receiver));
+            var conflict = await Assert.ThrowsAsync<WalletRejectedException>(() =>
+                wallet.CompensateAsync(sender, new AccountId(Guid.NewGuid()), id, amount));
+            Assert.Equal("operation_conflict", conflict.Code);
+        }
     }
 
     private sealed class TransferTestDatabase(NpgsqlDataSource dataSource, string schema, string connection) : IAsyncDisposable
@@ -234,9 +326,9 @@ public sealed class WalletContractTests : IAsyncLifetime
         }
     }
 
-    private sealed class LoseOperationResponseOnce(HttpMessageHandler inner, string action) : DelegatingHandler(inner)
+    private sealed class LoseOperationResponseOnce(HttpMessageHandler inner, string action, bool skipFirst = true) : DelegatingHandler(inner)
     {
-        private bool _armed;
+        private bool _armed = !skipFirst;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var response = await base.SendAsync(request, cancellationToken);
