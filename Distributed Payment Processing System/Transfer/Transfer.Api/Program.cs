@@ -1,6 +1,7 @@
 using Transfer.Application;
 using Transfer.Infrastructure;
 using Transfer.Infrastructure.Persistence;
+using Transfer.Infrastructure.Persistence.Outbox;
 using Transfer.Api;
 using Transfer.Api.Authentication;
 using Transfer.Application.Common;
@@ -44,6 +45,7 @@ await using(var scope = app.Services.CreateAsyncScope())
 {
     var dbContext = scope.ServiceProvider.GetRequiredService<TransferDbContext>();
     await dbContext.Database.EnsureCreatedAsync();
+    await TransferOutboxSchema.EnsureCreatedAsync(dbContext);
 }
 app.UseAuthentication();
 app.UseAuthorization();

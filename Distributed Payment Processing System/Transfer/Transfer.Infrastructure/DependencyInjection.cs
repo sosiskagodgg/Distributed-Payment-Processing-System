@@ -7,6 +7,7 @@ using Transfer.Infrastructure.Common;
 using Transfer.Infrastructure.Persistence;
 using Transfer.Infrastructure.Persistence.Repositories;
 using Transfer.Infrastructure.Persistence.Queries;
+using Transfer.Infrastructure.Persistence.Outbox;
 namespace Transfer.Infrastructure;
 
 public static class DependencyInjection
@@ -26,6 +27,7 @@ public static class DependencyInjection
 
         services.AddScoped<ITransferRepository, TransferRepository>();
         services.AddScoped<ITransferQueries,TransferQueries>();
+        services.AddScoped<TransferOutboxStore>();
         services.AddSingleton(TimeProvider.System);
 
         return services;
