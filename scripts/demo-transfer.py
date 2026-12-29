@@ -139,6 +139,34 @@ def main():
             wait_status(rejected["id"], "Rejected")
             assert balance(sender)["balance"] == 70 and balance(recipient)["balance"] == 30
             print("PASS: JWT, account ownership, validation, replay, conflict, private status, rejected transfer, balances 70/30")
+            consumer = os.environ.get("KafkaDemoConsumer")
+            if consumer:
+                # The demo topic must be fresh. Read while the Transfer host
+                # is still alive so the relay has time to acknowledge all rows.
+                result = subprocess.run([
+                    consumer, "--bootstrap-server", os.environ["Kafka__BootstrapServers"],
+                    "--topic", os.environ.get("Kafka__Topic", "transfer.status.v1"),
+                    "--from-beginning", "--max-messages", "8", "--timeout-ms", "30000",
+                    "--formatter-property", "print.key=true",
+                ], capture_output=True, text=True, timeout=45, check=True)
+                events = []
+                for line in result.stdout.splitlines():
+                    key_text, value = line.split("\t", 1)
+                    event = json.loads(value)
+                    assert key_text == event["transferId"]
+                    assert set(event) == {"schemaVersion", "eventId", "transferId",
+                                          "transferVersion", "status", "occurredAt"}
+                    assert event["schemaVersion"] == 1
+                    events.append(event)
+                assert len(events) == 8 and len({e["eventId"] for e in events}) == 8
+                for transfer, expected in [(transfer_id, ["Created", "Processing", "FundsReserved",
+                                                            "FundsDebited", "Succeeded"]),
+                                           (rejected["id"], ["Created", "Processing", "Rejected"])]:
+                    actual = [e for e in events if e["transferId"] == transfer]
+                    assert [e["status"] for e in actual] == expected
+                    versions = [e["transferVersion"] for e in actual]
+                    assert versions == sorted(set(versions))
+                print("PASS: Kafka delivered 8 transfer events with stable IDs, keys and versions")
         except Exception:
             for logfile in logs:
                 print(logfile.name, logfile.read_text(errors="replace")[-6000:])

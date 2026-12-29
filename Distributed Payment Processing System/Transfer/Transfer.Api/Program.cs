@@ -2,6 +2,7 @@ using Transfer.Application;
 using Transfer.Infrastructure;
 using Transfer.Infrastructure.Persistence;
 using Transfer.Infrastructure.Persistence.Outbox;
+using Transfer.Infrastructure.Messaging;
 using Transfer.Api;
 using Transfer.Api.Authentication;
 using Transfer.Application.Common;
@@ -33,6 +34,15 @@ if (walletBaseUrl is not null || walletServiceKey is not null)
     builder.Services.AddWalletClient(walletBaseUrl, walletServiceKey);
     builder.Services.AddScoped<TransferProcessor>();
     builder.Services.AddHostedService<TransferProcessingWorker>();
+}
+
+var kafkaBootstrapServers = builder.Configuration["Kafka:BootstrapServers"];
+if (kafkaBootstrapServers is not null)
+{
+    builder.Services.AddTransferKafka(kafkaBootstrapServers,
+        builder.Configuration["Kafka:Topic"] ?? "transfer.status.v1",
+        builder.Configuration.GetValue("Kafka:BatchSize", 100));
+    builder.Services.AddHostedService<TransferOutboxWorker>();
 }
 
 builder.Services.AddJwtAuthentication(builder.Configuration, builder.Environment.IsDevelopment());
