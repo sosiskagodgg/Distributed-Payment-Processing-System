@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/tests/">
+    <Project Path="tests/TransferProjection.Tests/TransferProjection.Tests.csproj" />
     <Project Path="tests/Transfer.Wallet.Tests/Transfer.Wallet.Tests.csproj" />
     <Project Path="tests/Wallet.Domain.Tests/Wallet.Domain.Tests.csproj" />
     <Project Path="tests/Wallet.Infrastructure.Tests/Wallet.Infrastructure.Tests.csproj" />
@@ -18,5 +19,8 @@
     <Project Path="Wallet/Wallet.Domain/Wallet.Domain.csproj" />
     <Project Path="Wallet/Wallet.Infrastructure/Wallet.Infrastructure.csproj" />
     <Project Path="Wallet/Wallet.Api/Wallet.Api.csproj" />
+  </Folder>
+  <Folder Name="/TransferProjection/">
+    <Project Path="TransferProjection/TransferProjection.Worker/TransferProjection.Worker.csproj" />
   </Folder>
 </Solution>

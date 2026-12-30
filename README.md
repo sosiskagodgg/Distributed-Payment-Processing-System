@@ -317,6 +317,37 @@ EventId: это at-least-once, а не end-to-end exactly-once. Потребит
 проверит восемь событий успешного и отклонённого перевода на пустом topic.
 Без настройки Kafka HTTP-демо работает как раньше.
 
+### TransferProjection: Inbox и проекция состояния
+
+Отдельный Worker читает `transfer.status.v1` и хранит только EventId,
+TransferId, версию, статус и время события в собственной PostgreSQL БД.
+В одной локальной транзакции он добавляет событие в Inbox и обновляет
+проекцию только при росте версии. Дубли после коммита БД не создают новую
+запись; запоздавшие события сохраняются в Inbox, но не откатывают статус.
+Смещение Kafka подтверждается вручную только после коммита БД. Ошибка
+контракта, БД или подтверждения останавливает worker, не пропуская сообщение;
+повторный запуск читает неподтверждённое смещение. DLQ пока не реализована.
+Это eventual consistency для чтения, не источник истины о деньгах.
+
+Для локального запуска (после создания topic и отдельной пустой БД):
+```bash
+export ConnectionStrings__ProjectionDatabase='Host=localhost;Database=projection;Username=...;Password=...'
+export Kafka__BootstrapServers=localhost:9092
+export Kafka__Topic=transfer.status.v1
+dotnet run --project "Distributed Payment Processing System/TransferProjection/TransferProjection.Worker"
+```
+`Kafka__GroupId` по умолчанию `transfer-projection-v1`. При штатном повторном
+запуске сохраняйте тот же group и БД; для перестроения используйте отдельную
+БД и новый group. Не подключайте к БД Transfer или Wallet. Проверить результат:
+`SELECT * FROM transfer_status_projection;` в БД проекции.
+
+Для тестов задайте отдельную `ConnectionStrings__ProjectionTestDatabase`.
+Дополнительная проверка повтора с настоящим брокером выполняется при
+`Kafka__BootstrapServers` и `Kafka__ProjectionTestTopic` (свежий пустой topic
+с одной партицией, отдельный от демо и рабочих данных). Без этих параметров
+сценарий с брокером не выполняется; тесты PostgreSQL проверяют откат, гонки,
+конфликт идентификаторов и монотонность проекции.
+
 ## Тестирование
 
 В проекте уже есть unit- и PostgreSQL/HTTP integration-тесты; расширенный набор проверок планируется:
