@@ -137,6 +137,115 @@ public sealed class ProjectionStoreTests : IAsyncLifetime
             ProjectionConsumer.Configuration(bootstrap, group)).Build();
     }
 
+    [Fact]
+    public async Task DeadLetterReplayAndTransientDatabaseRetriesPreserveOffsets()
+    {
+        var bootstrap = Environment.GetEnvironmentVariable("Kafka__BootstrapServers");
+        var topic = Environment.GetEnvironmentVariable("Kafka__ProjectionFailureTestTopic");
+        if (string.IsNullOrEmpty(bootstrap) || string.IsNullOrEmpty(topic))
+            return; // Use fresh single-partition source and DLQ topics.
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = timeout.Token;
+        var id = Guid.NewGuid();
+        var group = $"projection-failure-{Guid.NewGuid():N}";
+        var deadTopic = $"{topic}.dlq";
+        using var producer = new ProducerBuilder<string, string>(DeadLetterPublisher.Configuration(bootstrap)).Build();
+        var deadLetters = new DeadLetterPublisher(producer, deadTopic);
+        var valid = TransferEventTests.Event(id, 4, "Succeeded");
+        var validJson = JsonSerializer.Serialize(valid, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        foreach (var value in new[] { "{broken", validJson, validJson, "{broken again" })
+            await producer.ProduceAsync(topic, new Message<string, string>
+            {
+                Key = id.ToString("D"), Value = value
+            }, token);
+
+        TopicPartitionOffset original;
+        using (var first = Consumer(group))
+        {
+            first.Subscribe(topic);
+            var record = first.Consume(token);
+            original = record.TopicPartitionOffset;
+            Assert.Equal("{broken", record.Message.Value);
+            await deadLetters.PublishAsync(record, token);
+            // Crash after DLQ delivery but before offset commit.
+            first.Close();
+        }
+
+        using var restarted = Consumer(group);
+        restarted.Subscribe(topic);
+        var replay = restarted.Consume(token);
+        Assert.Equal(original, replay.TopicPartitionOffset);
+        var handler = new ProjectionConsumer(_store, deadLetters);
+        await handler.HandleAsync(restarted, replay, token);
+        Assert.Equal(0L, await InboxCountAsync());
+        Assert.Equal(original.Offset.Value + 1, Committed());
+
+        // Sequence changes are not rolled back; fail the first two transactions.
+        await ExecuteAsync("""
+            CREATE SEQUENCE retry_attempt;
+            CREATE FUNCTION retry_projection() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('retry_attempt') <= 2 THEN
+                    RAISE EXCEPTION 'test serialization failure' USING ERRCODE = '40001';
+                END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER retry_test BEFORE INSERT ON transfer_inbox
+            FOR EACH ROW EXECUTE FUNCTION retry_projection();
+            """);
+        await handler.HandleAsync(restarted, restarted.Consume(token), token);
+        Assert.Equal((4L, "Succeeded", 1L), await ReadAsync(id));
+        Assert.Equal(original.Offset.Value + 2, Committed());
+
+        await ExecuteAsync("""
+            CREATE OR REPLACE FUNCTION retry_projection() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                PERFORM nextval('retry_attempt');
+                RAISE EXCEPTION 'test serialization failure' USING ERRCODE = '40001';
+            END $$;
+            """);
+        var failingRecord = restarted.Consume(token);
+        await Assert.ThrowsAsync<PostgresException>(() => handler.HandleAsync(restarted, failingRecord, token));
+        Assert.Equal(original.Offset.Value + 2, Committed());
+        Assert.Equal((4L, "Succeeded", 1L), await ReadAsync(id));
+        await using (var count = _dataSource.CreateCommand("SELECT last_value FROM retry_attempt"))
+            Assert.Equal(6L, (long)(await count.ExecuteScalarAsync(token))!);
+
+        await ExecuteAsync("DROP TRIGGER retry_test ON transfer_inbox");
+        await handler.HandleAsync(restarted, failingRecord, token);
+        var poison = restarted.Consume(token);
+        // A DLQ publication failure must not acknowledge the source.
+        var unavailableConfig = DeadLetterPublisher.Configuration(bootstrap);
+        unavailableConfig.MessageTimeoutMs = 2000;
+        using var unavailableProducer = new ProducerBuilder<string, string>(unavailableConfig).Build();
+        var wrongPublisher = new DeadLetterPublisher(unavailableProducer, $"{topic}.missing");
+        await Assert.ThrowsAsync<ProduceException<string, string>>(() =>
+            new ProjectionConsumer(_store, wrongPublisher).HandleAsync(restarted, poison, token));
+        Assert.Equal(original.Offset.Value + 3, Committed());
+        await handler.HandleAsync(restarted, poison, token);
+        Assert.Equal(original.Offset.Value + 4, Committed());
+        restarted.Close();
+
+        using var deadConsumer = Consumer($"dead-test-{Guid.NewGuid():N}");
+        deadConsumer.Subscribe(deadTopic);
+        var firstDead = deadConsumer.Consume(token);
+        var secondDead = deadConsumer.Consume(token);
+        var thirdDead = deadConsumer.Consume(token);
+        Assert.Equal(firstDead.Message.Key, secondDead.Message.Key);
+        Assert.Equal(firstDead.Message.Value, secondDead.Message.Value);
+        Assert.NotEqual(firstDead.Message.Key, thirdDead.Message.Key);
+        using var document = JsonDocument.Parse(firstDead.Message.Value);
+        Assert.Equal(original.Offset.Value, document.RootElement.GetProperty("sourceOffset").GetInt64());
+        Assert.Equal("{broken", document.RootElement.GetProperty("originalValue").GetString());
+        deadConsumer.Close();
+
+        IConsumer<string, string> Consumer(string groupId) => new ConsumerBuilder<string, string>(
+            ProjectionConsumer.Configuration(bootstrap, groupId)).Build();
+        long Committed() => Assert.Single(restarted.Committed(new[] { original.TopicPartition },
+            TimeSpan.FromSeconds(10))).Offset.Value;
+    }
+
     private async Task ExecuteAsync(string sql)
     {
         await using var command = _dataSource.CreateCommand(sql);

@@ -24,13 +24,18 @@ var store = new ProjectionStore(dataSource);
 var bootstrap = Required("Kafka__BootstrapServers");
 var group = Environment.GetEnvironmentVariable("Kafka__GroupId") ?? "transfer-projection-v1";
 var topic = Environment.GetEnvironmentVariable("Kafka__Topic") ?? "transfer.status.v1";
+var deadLetterTopic = Environment.GetEnvironmentVariable("Kafka__DeadLetterTopic") ?? $"{topic}.dlq";
+if (deadLetterTopic == topic)
+    throw new InvalidOperationException("The dead-letter topic must differ from the source.");
+
+using var producer = new ProducerBuilder<string, string>(DeadLetterPublisher.Configuration(bootstrap)).Build();
 using var consumer = new ConsumerBuilder<string, string>(ProjectionConsumer.Configuration(bootstrap, group)).Build();
 
 try
 {
     await store.InitializeAsync(cancellation.Token);
     consumer.Subscribe(topic);
-    var handler = new ProjectionConsumer(store);
+    var handler = new ProjectionConsumer(store, new DeadLetterPublisher(producer, deadLetterTopic));
     Console.WriteLine("Transfer status projection started.");
     while (!cancellation.IsCancellationRequested)
     {
