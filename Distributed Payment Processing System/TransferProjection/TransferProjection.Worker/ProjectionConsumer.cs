@@ -10,6 +10,7 @@ public sealed class ProjectionConsumer(ProjectionStore store, DeadLetterPublishe
     {
         BootstrapServers = bootstrapServers,
         GroupId = groupId,
+        IsolationLevel = IsolationLevel.ReadCommitted,
         EnableAutoCommit = false,
         EnableAutoOffsetStore = false,
         AutoOffsetReset = AutoOffsetReset.Earliest,
@@ -28,9 +29,7 @@ public sealed class ProjectionConsumer(ProjectionStore store, DeadLetterPublishe
             exception is JsonException or InvalidDataException)
         {
             // Only invalid wire messages go to DLQ. Database/integrity errors must stop processing.
-            await deadLetters.PublishAsync(record, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            consumer.Commit(record);
+            await deadLetters.QuarantineAsync(consumer, record, cancellationToken);
             Console.Error.WriteLine($"Invalid event quarantined at {record.TopicPartitionOffset}.");
             return;
         }

@@ -324,12 +324,16 @@ TransferId, версию, статус и время события в собс�
 В одной локальной транзакции он добавляет событие в Inbox и обновляет
 проекцию только при росте версии. Дубли после коммита БД не создают новую
 запись; запоздавшие события сохраняются в Inbox, но не откатывают статус.
-Смещение Kafka подтверждается вручную только после коммита БД либо после
-подтверждённой публикации некорректного входного события в DLQ. Временная
+Для валидных событий смещение Kafka подтверждается вручную после коммита БД.
+Для некорректных событий запись в DLQ и новое смещение группы фиксируются
+одной транзакцией Kafka (SendOffsetsToTransaction). Временная
 ошибка PostgreSQL вызывает до двух повторов (200 и 400 мс). Исчерпание
 попыток, конфликт идентификаторов, ошибка DLQ или commit останавливают worker.
-DLQ содержит исходные ключ и сообщение, topic, partition, offset и причину;
-при сбое между публикацией и commit возможен дубль с тем же ключом источника.
+DLQ содержит исходные ключ и сообщение, topic, partition, offset и причину.
+При отмене транзакции смещение группы не меняется, а read_committed
+потребитель DLQ не увидит отменённую запись. Это атомарность только внутри
+Kafka, а не exactly-once между Kafka и PostgreSQL. Ручной сброс смещений
+или повторная публикация по-прежнему могут создать дубли.
 DLQ требует отдельного topic, ограниченных прав доступа и политики хранения;
 разбор и повторная публикация выполняются отдельно, автоматически не запускаются.
 Это eventual consistency для чтения, не источник истины о деньгах.
@@ -340,8 +344,15 @@ export ConnectionStrings__ProjectionDatabase='Host=localhost;Database=projection
 export Kafka__BootstrapServers=localhost:9092
 export Kafka__Topic=transfer.status.v1
 export Kafka__DeadLetterTopic=transfer.status.v1.dlq
+export Kafka__TransactionalId=transfer-projection-worker-1
 dotnet run --project "Distributed Payment Processing System/TransferProjection/TransferProjection.Worker"
 ```
+`Kafka__TransactionalId` обязателен: уникальный для каждого одновременно
+работающего экземпляра, стабильный при его перезапуске. Брокер должен
+поддерживать транзакции; для одноузлового локального стенда задайте
+`transaction.state.log.replication.factor=1` и `transaction.state.log.min.isr=1`
+(не настройки production). Потребители DLQ должны читать с `read_committed`.
+
 `Kafka__GroupId` по умолчанию `transfer-projection-v1`. При штатном повторном
 запуске сохраняйте тот же group и БД; для перестроения используйте отдельную
 БД и новый group. Не подключайте к БД Transfer или Wallet. Проверить результат:
@@ -356,6 +367,9 @@ dotnet run --project "Distributed Payment Processing System/TransferProjection/T
 сценария retry/DLQ задайте `Kafka__ProjectionFailureTestTopic` и создайте
 свежие одно-партиционные topic с этим именем и суффиксом `.dlq`.
 Topic с суффиксом `.missing` не создавайте: тест проверяет сбой отправки.
+Также проверяются отмена транзакции после записи DLQ и смещения, повтор
+после перезапуска, видимость ровно одной записи на некорректное событие
+для read_committed потребителя и сохранение прежних гарантий Inbox.
 
 ## Тестирование
 

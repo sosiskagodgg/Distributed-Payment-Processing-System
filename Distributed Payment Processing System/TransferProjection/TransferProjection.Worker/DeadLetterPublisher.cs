@@ -5,6 +5,40 @@ namespace TransferProjection.Worker;
 
 public sealed class DeadLetterPublisher(IProducer<string, string> producer, string topic)
 {
+    public async Task QuarantineAsync(IConsumer<string, string> consumer,
+        ConsumeResult<string, string> record, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        producer.BeginTransaction();
+        try
+        {
+            await PublishAsync(record, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            producer.SendOffsetsToTransaction(
+                new[] { new TopicPartitionOffset(record.TopicPartition, record.Offset + 1) },
+                consumer.ConsumerGroupMetadata, TimeSpan.FromSeconds(10));
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch
+        {
+            producer.AbortTransaction();
+            throw;
+        }
+
+        try
+        {
+            // Kafka commits both the DLQ record and the source group offset.
+            producer.CommitTransaction();
+        }
+        catch (KafkaTxnRequiresAbortException)
+        {
+            producer.AbortTransaction();
+            throw;
+        }
+        // Other commit failures stop the worker. On restart InitTransactions
+        // resolves the previous transaction; do not separately commit the offset.
+    }
+
     public async Task PublishAsync(ConsumeResult<string, string> record, CancellationToken cancellationToken)
     {
         if (record.Topic == topic)
@@ -30,9 +64,11 @@ public sealed class DeadLetterPublisher(IProducer<string, string> producer, stri
             throw new IOException("Dead-letter publication was not confirmed.");
     }
 
-    public static ProducerConfig Configuration(string bootstrapServers) => new()
+    public static ProducerConfig Configuration(string bootstrapServers, string transactionalId) => new()
     {
         BootstrapServers = bootstrapServers,
+        TransactionalId = transactionalId,
+        TransactionTimeoutMs = 30000,
         Acks = Acks.All,
         EnableIdempotence = true,
         AllowAutoCreateTopics = false,

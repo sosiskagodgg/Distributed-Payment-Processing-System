@@ -28,12 +28,15 @@ var deadLetterTopic = Environment.GetEnvironmentVariable("Kafka__DeadLetterTopic
 if (deadLetterTopic == topic)
     throw new InvalidOperationException("The dead-letter topic must differ from the source.");
 
-using var producer = new ProducerBuilder<string, string>(DeadLetterPublisher.Configuration(bootstrap)).Build();
+var transactionalId = Required("Kafka__TransactionalId");
+using var producer = new ProducerBuilder<string, string>(
+    DeadLetterPublisher.Configuration(bootstrap, transactionalId)).Build();
 using var consumer = new ConsumerBuilder<string, string>(ProjectionConsumer.Configuration(bootstrap, group)).Build();
 
 try
 {
     await store.InitializeAsync(cancellation.Token);
+    producer.InitTransactions(TimeSpan.FromSeconds(30));
     consumer.Subscribe(topic);
     var handler = new ProjectionConsumer(store, new DeadLetterPublisher(producer, deadLetterTopic));
     Console.WriteLine("Transfer status projection started.");

@@ -138,41 +138,58 @@ public sealed class ProjectionStoreTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DeadLetterReplayAndTransientDatabaseRetriesPreserveOffsets()
+    public async Task DeadLetterTransactionAndTransientDatabaseRetriesPreserveOffsets()
     {
         var bootstrap = Environment.GetEnvironmentVariable("Kafka__BootstrapServers");
         var topic = Environment.GetEnvironmentVariable("Kafka__ProjectionFailureTestTopic");
         if (string.IsNullOrEmpty(bootstrap) || string.IsNullOrEmpty(topic))
             return; // Use fresh single-partition source and DLQ topics.
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var id = Guid.NewGuid();
         var group = $"projection-failure-{Guid.NewGuid():N}";
         var deadTopic = $"{topic}.dlq";
-        using var producer = new ProducerBuilder<string, string>(DeadLetterPublisher.Configuration(bootstrap)).Build();
-        var deadLetters = new DeadLetterPublisher(producer, deadTopic);
+        var transactionalId = $"{group}-worker";
+        using var sourceProducer = new ProducerBuilder<string, string>(new ProducerConfig
+        {
+            BootstrapServers = bootstrap, Acks = Acks.All, AllowAutoCreateTopics = false
+        }).Build();
         var valid = TransferEventTests.Event(id, 4, "Succeeded");
         var validJson = JsonSerializer.Serialize(valid, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         foreach (var value in new[] { "{broken", validJson, validJson, "{broken again" })
-            await producer.ProduceAsync(topic, new Message<string, string>
+            await sourceProducer.ProduceAsync(topic, new Message<string, string>
             {
                 Key = id.ToString("D"), Value = value
             }, token);
 
         TopicPartitionOffset original;
         using (var first = Consumer(group))
+        using (var firstProducer = TransactionProducer(transactionalId))
         {
+            firstProducer.InitTransactions(TimeSpan.FromSeconds(30));
             first.Subscribe(topic);
             var record = first.Consume(token);
             original = record.TopicPartitionOffset;
             Assert.Equal("{broken", record.Message.Value);
-            await deadLetters.PublishAsync(record, token);
-            // Crash after DLQ delivery but before offset commit.
+            firstProducer.BeginTransaction();
+            await new DeadLetterPublisher(firstProducer, deadTopic).PublishAsync(record, token);
+            firstProducer.SendOffsetsToTransaction(
+                new[] { new TopicPartitionOffset(record.TopicPartition, record.Offset + 1) },
+                first.ConsumerGroupMetadata, TimeSpan.FromSeconds(10));
+            // Abort after staging both the publication and the source offset.
+            firstProducer.AbortTransaction();
+            Assert.Equal(Offset.Unset, Assert.Single(first.Committed(
+                new[] { original.TopicPartition }, TimeSpan.FromSeconds(10))).Offset);
+            using (var observer = DeadObserver())
+                Assert.True(observer.Consume(token).IsPartitionEOF);
             first.Close();
         }
 
         using var restarted = Consumer(group);
+        using var producer = TransactionProducer(transactionalId);
+        producer.InitTransactions(TimeSpan.FromSeconds(30));
+        var deadLetters = new DeadLetterPublisher(producer, deadTopic);
         restarted.Subscribe(topic);
         var replay = restarted.Consume(token);
         Assert.Equal(original, replay.TopicPartitionOffset);
@@ -216,9 +233,10 @@ public sealed class ProjectionStoreTests : IAsyncLifetime
         await handler.HandleAsync(restarted, failingRecord, token);
         var poison = restarted.Consume(token);
         // A DLQ publication failure must not acknowledge the source.
-        var unavailableConfig = DeadLetterPublisher.Configuration(bootstrap);
+        var unavailableConfig = DeadLetterPublisher.Configuration(bootstrap, $"{transactionalId}-missing");
         unavailableConfig.MessageTimeoutMs = 2000;
         using var unavailableProducer = new ProducerBuilder<string, string>(unavailableConfig).Build();
+        unavailableProducer.InitTransactions(TimeSpan.FromSeconds(30));
         var wrongPublisher = new DeadLetterPublisher(unavailableProducer, $"{topic}.missing");
         await Assert.ThrowsAsync<ProduceException<string, string>>(() =>
             new ProjectionConsumer(_store, wrongPublisher).HandleAsync(restarted, poison, token));
@@ -227,14 +245,15 @@ public sealed class ProjectionStoreTests : IAsyncLifetime
         Assert.Equal(original.Offset.Value + 4, Committed());
         restarted.Close();
 
-        using var deadConsumer = Consumer($"dead-test-{Guid.NewGuid():N}");
-        deadConsumer.Subscribe(deadTopic);
+        using var deadConsumer = DeadObserver();
         var firstDead = deadConsumer.Consume(token);
         var secondDead = deadConsumer.Consume(token);
-        var thirdDead = deadConsumer.Consume(token);
-        Assert.Equal(firstDead.Message.Key, secondDead.Message.Key);
-        Assert.Equal(firstDead.Message.Value, secondDead.Message.Value);
-        Assert.NotEqual(firstDead.Message.Key, thirdDead.Message.Key);
+        Assert.False(firstDead.IsPartitionEOF);
+        Assert.False(secondDead.IsPartitionEOF);
+        Assert.NotEqual(firstDead.Message.Key, secondDead.Message.Key);
+        Assert.True(deadConsumer.Consume(token).IsPartitionEOF);
+        Assert.Equal($"{topic}:{original.Partition.Value}:{original.Offset.Value}", firstDead.Message.Key);
+        Assert.Equal($"{topic}:{poison.Partition.Value}:{poison.Offset.Value}", secondDead.Message.Key);
         using var document = JsonDocument.Parse(firstDead.Message.Value);
         Assert.Equal(original.Offset.Value, document.RootElement.GetProperty("sourceOffset").GetInt64());
         Assert.Equal("{broken", document.RootElement.GetProperty("originalValue").GetString());
@@ -242,6 +261,16 @@ public sealed class ProjectionStoreTests : IAsyncLifetime
 
         IConsumer<string, string> Consumer(string groupId) => new ConsumerBuilder<string, string>(
             ProjectionConsumer.Configuration(bootstrap, groupId)).Build();
+        IProducer<string, string> TransactionProducer(string producerId) =>
+            new ProducerBuilder<string, string>(DeadLetterPublisher.Configuration(bootstrap, producerId)).Build();
+        IConsumer<string, string> DeadObserver()
+        {
+            var config = ProjectionConsumer.Configuration(bootstrap, $"dead-test-{Guid.NewGuid():N}");
+            config.EnablePartitionEof = true;
+            var observer = new ConsumerBuilder<string, string>(config).Build();
+            observer.Assign(new TopicPartitionOffset(deadTopic, new Partition(0), Offset.Beginning));
+            return observer;
+        }
         long Committed() => Assert.Single(restarted.Committed(new[] { original.TopicPartition },
             TimeSpan.FromSeconds(10))).Offset.Value;
     }
