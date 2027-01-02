@@ -371,6 +371,44 @@ Topic с суффиксом `.missing` не создавайте: тест пр�
 после перезапуска, видимость ровно одной записи на некорректное событие
 для read_committed потребителя и сохранение прежних гарантий Inbox.
 
+## Уведомления о завершении перевода (RabbitMQ)
+
+Отдельный `TransferNotification.Worker` читает Kafka в собственной группе,
+не обращается к денежным таблицам и не меняет состояние Saga. Только конечные
+статусы (Succeeded, Failed, Rejected, Cancelled) направляются в постоянную очередь
+RabbitMQ. Сообщение сохраняет идентификатор исходного события в MessageId.
+Маршрут: Transfer Outbox → Kafka → NotificationRelay → RabbitMQ.
+
+Для локального стенда запустите RabbitMQ с доступом только из тестовой среды,
+создайте исходный Kafka topic и задайте настройки:
+
+```bash
+export Kafka__BootstrapServers=localhost:9092
+export Kafka__Topic=transfer.status.v1
+export RabbitMq__Uri=amqp://guest:guest@localhost:5672/
+dotnet run --project "Distributed Payment Processing System/TransferNotification/TransferNotification.Worker"
+```
+
+`Kafka__NotificationGroupId` по умолчанию `transfer-notifications-v1`,
+`RabbitMq__Queue` — `transfer.notifications.v1`. При штатном перезапуске
+сохраняйте имена. Не используйте гостевые учётные данные вне локального стенда.
+
+Kafka offset фиксируется только после подтверждения публикации RabbitMQ
+(publisher confirms, mandatory, persistent, durable queue). При ошибке,
+некорректном входном событии или истечении времени подтверждения воркер
+останавливается с незакоммиченным offset; требуется восстановить зависимость
+или разобраться с некорректным событием и перезапустить воркер. При сбое после
+подтверждения RabbitMQ, но до коммита Kafka возможен дубль с тем же MessageId:
+это at-least-once, а не end-to-end exactly-once. Получатель должен
+дедуплицировать по MessageId до выполнения эффекта. Сейчас реализована
+доставка в очередь, не отправка SMS/email; потребитель — следующий этап.
+
+Интеграционный тест с обоими брокерами запускается при заданных
+`Kafka__BootstrapServers`, `RabbitMq__TestUri` и
+`Kafka__NotificationTestTopic` (свежий пустой тестовый topic, одна партиция).
+Проверяет пропуск промежуточного статуса, потерю offset после подтверждения,
+повтор с тем же MessageId, отсутствие маршрута и последующее восстановление.
+
 ## Тестирование
 
 В проекте уже есть unit- и PostgreSQL/HTTP integration-тесты; расширенный набор проверок планируется:
